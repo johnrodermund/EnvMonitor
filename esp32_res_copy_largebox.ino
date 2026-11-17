@@ -116,6 +116,7 @@ long long lastChangeAt = 0;  //UTC seconds of the last light change judged (or s
 long long lastSuggestAt = 0; //UTC seconds of the last buffer/nutrients suggestion added: at most one a day
 LightShiftHistory lightShift;  //daily pH timing against the lights-on setting, for "did the lights get adjusted?"
 unsigned lightsGen = 0;        //counts light-setting changes, which clear lightShift (RAM only)
+TaskHandle_t loop2Handle = NULL;  //the sampling task, for its stack report in /diag
 bool hasPendingSwing = false;
 
 //Saved API settings as handlers see them; defined up here because the .ino prototypes need it
@@ -975,6 +976,19 @@ const char *stateName(CycleStatus status) {
   }
 }
 
+// Smallest stack each task has had free since boot (bytes; ESP-IDF counts stacks in bytes), and the heap's low
+// point and largest free block. The largest block matters most: GET /api/events builds up to 32 KB in one piece, and the web server copies it.
+String stackFree(TaskHandle_t task) {
+  return task ? String(uxTaskGetStackHighWaterMark(task)) : String("?");
+}
+
+String memoryText() {
+  return "memory heap free=" + String(ESP.getFreeHeap()) + " min=" + String(ESP.getMinFreeHeap()) +
+         " largest_block=" + String(ESP.getMaxAllocHeap()) + "\nstack free min: loop2=" + stackFree(loop2Handle) +
+         " of 10000, loopTask=" + stackFree(xTaskGetHandle("loopTask")) +
+         ", async_tcp=" + stackFree(xTaskGetHandle("async_tcp")) + "\n";
+}
+
 std::string statusText() {
   StatusView s;
   xSemaphoreTake(settingsLock, portMAX_DELAY);
@@ -1470,6 +1484,7 @@ void setup() {
     if (request->hasParam("settle")) {
       settleRequested = true;
     }
+    text += memoryText();
     text += apiStatus();
     text += settleLog;
     request->send(200, "text/plain", text);
@@ -1549,7 +1564,7 @@ void setup() {
     10000,      // Stack size in bytes
     NULL,      // Task input parameter
     0,         // Priority of the task
-    NULL,      // Task handle.
+    &loop2Handle, // Task handle, for the stack report in /diag
     0          // Core where the task should run
   );
 
