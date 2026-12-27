@@ -4,6 +4,7 @@
 #include <cmath>
 #include <string>
 #include "ph_sampling.h"
+#include "reading_queue.h"
 #include "sensor_math.h"
 
 struct Reading {
@@ -13,6 +14,17 @@ struct Reading {
   float ec = 0;
   float wt = 0;
 };
+
+//How long after boot the first reading is due, so that it comes one interval after the last logged one
+//(UTC seconds, 0 for none) and a device that keeps restarting doesn't power the pH probe each time.
+//0, meaning now, when that can't be told: no last reading, no clock, or a last reading ahead of the clock.
+inline unsigned long msUntilNextReading(long long lastEpoch, long long nowEpoch, unsigned long intervalMs) {
+  if (!clockIsSet(lastEpoch) || !clockIsSet(nowEpoch) || lastEpoch > nowEpoch) {
+    return 0;
+  }
+  long long age = (nowEpoch - lastEpoch) * 1000;
+  return age >= (long long)intervalMs ? 0 : intervalMs - (unsigned long)age;
+}
 
 //Hardware and persistence the cycle drives, all called from the task running tick()
 class CycleHost {
@@ -25,13 +37,16 @@ public:
   virtual float readPhAdc() = 0;
   virtual void setPhPower(bool on) = 0;
   virtual std::string timestamp() = 0;
+  //Asked once at boot: 0 to read now, else ms to wait, at most intervalMs. May block for the clock to be set.
+  virtual unsigned long msUntilFirstReading(unsigned long intervalMs) = 0;
   virtual void recordReading(const Reading &reading) = 0;
   virtual void saveCalibration(float ph4, float ph7) = 0;
   virtual void wipeReadings() = 0;
   virtual void restart() = 0;
 };
 
-enum class CycleCommand { None, TakeReading, Hold, MeasurePh4, MeasurePh7, MeasureManual, Restart, WipeAndRestart, Resume };
+//FirstReading is only the boot state, never requested: a command that arrives first replaces it
+enum class CycleCommand { None, FirstReading, TakeReading, Hold, MeasurePh4, MeasurePh7, MeasureManual, Restart, WipeAndRestart, Resume };
 enum class CycleStatus { Idle, Busy, Holding };
 enum class CycleStep { Waiting, Holding, Warmup, Sampling, Restarting };
 enum class CycleJob { Reading, Ph4, Ph7, Manual };
@@ -273,7 +288,7 @@ private:
   volatile unsigned long interval;
   unsigned long holdTimeout;
 
-  std::atomic<CycleCommand> pending{ CycleCommand::TakeReading };
+  std::atomic<CycleCommand> pending{ CycleCommand::FirstReading };
   volatile Phase phase = Phase::Waiting;
   volatile Job currentJob = Job::Reading;
   volatile bool ph4Measured = false;
@@ -317,6 +332,16 @@ private:
     }
 
     switch (command) {
+      case CycleCommand::FirstReading: {
+        unsigned long wait = host.msUntilFirstReading(interval);
+        if (wait == 0) {
+          startReading(now);
+        } else {
+          lastReadingStart = now + wait - interval;  //as if the last reading had been taken this boot
+        }
+        break;
+      }
+
       case CycleCommand::TakeReading:
         startReading(now);
         break;

@@ -3,6 +3,7 @@ import { useEffect, useState } from 'preact/hooks';
 import { getSettings, getStatus } from './api';
 import { AppearanceContext } from './appearance-context';
 import { DEFAULT_APPEARANCE, appearanceFrom, applyToRoot, cacheAppearance, cachedAppearance, type Appearance } from './logic/appearance';
+import { statusPollMs } from './logic/polling';
 import { StatusContext } from './status-context';
 import { usePoll } from './usePoll';
 import { AppearanceScreen } from './screens/Appearance';
@@ -55,10 +56,10 @@ export function App() {
     cacheAppearance(appearance);
   }, [appearance]);
 
-  const [fast, setFast] = useState(false);
-  const status = usePoll(getStatus, fast ? 2000 : 15000);
-  const isBusy = status.data?.cycle.state === 'busy';
-  useEffect(() => setFast(isBusy), [isBusy]);
+  const [pollMs, setPollMs] = useState(statusPollMs(null, null));
+  const status = usePoll(getStatus, pollMs);
+  const wantedMs = statusPollMs(status.data, status.error);
+  useEffect(() => setPollMs(wantedMs), [wantedMs]);
 
   const View = (ROUTES.find((r) => r.path === path) ?? ROUTES[0]).view;
   return (

@@ -1,9 +1,8 @@
 import { useContext } from 'preact/hooks';
-import { getEvents } from '../api';
 import { EventsTable } from '../components/EventsTable';
 import { DASH } from '../logic/format';
 import { StatusContext } from '../status-context';
-import { usePoll } from '../usePoll';
+import { useEvents } from '../useEvents';
 import type { Num } from '../types';
 
 const n = (v: Num | undefined) => (v === null || v === undefined ? DASH : String(v));
@@ -11,7 +10,7 @@ const n = (v: Num | undefined) => (v === null || v === undefined ? DASH : String
 /** Top-ups, feedings and other events, plus how their backup to the Pi is going. */
 export function Events() {
   const { data: status } = useContext(StatusContext);
-  const eventsPoll = usePoll(getEvents, 60000);
+  const eventsPoll = useEvents();
   const sync = status?.events;
 
   return (

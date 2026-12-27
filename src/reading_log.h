@@ -50,7 +50,11 @@ public:
 
   //The exact contents save() writes, so a caller can build it under a lock and write it after
   std::string saveText() const {
-    std::string text = fileHeader;
+    std::string text;
+    //One allocation: growth doubles the string while the old copy is still held. A row is a 19-21 character
+    //timestamp and three numbers of up to 11, each with a separator.
+    text.reserve(strlen(fileHeader) + size() * 58);
+    text = fileHeader;
     for (int i = 0; i < size(); i++) {
       const char *timestamp = orderedTimestamp(i);
       text += *timestamp ? timestamp : noTimestamp;

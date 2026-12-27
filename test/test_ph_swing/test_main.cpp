@@ -381,6 +381,26 @@ void temp_warns_once_and_rearms() {
   TEST_ASSERT_NOT_NULL(strstr(f.lastNote.c_str(), "below"));
 }
 
+//A restart during an excursion added the same warning again each time: the sketch saves armed() and
+//restores it with setArmed()
+void temp_restored_state_does_not_warn_again() {
+  TempFeed f;
+  f.add(13, 70);
+  TEST_ASSERT_TRUE(f.w.armed());
+  f.add(13, 55);
+  TEST_ASSERT_EQUAL_INT(1, f.warnings);
+  TEST_ASSERT_FALSE(f.w.armed());
+  bool saved = f.w.armed();
+  f.w = TempWatch();  //the restart
+  f.w.setArmed(saved);
+  f.add(20, 55);      //still below
+  TEST_ASSERT_EQUAL_INT(1, f.warnings);
+  f.add(7, 70);       //an hour inside re-arms
+  TEST_ASSERT_TRUE(f.w.armed());
+  f.add(13, 55);
+  TEST_ASSERT_EQUAL_INT(2, f.warnings);
+}
+
 void temp_mixed_inside_does_not_warn() {
   TempFeed f;
   for (int i = 0; i < 20; i++) {
@@ -580,6 +600,7 @@ int main() {
   RUN_TEST(day_note_names_times_and_offsets);
   RUN_TEST(swing_settings_parse_and_json);
   RUN_TEST(temp_warns_once_and_rearms);
+  RUN_TEST(temp_restored_state_does_not_warn_again);
   RUN_TEST(temp_mixed_inside_does_not_warn);
   RUN_TEST(day_change_near_midnight_counts);
   RUN_TEST(day_record_waits_until_0130);

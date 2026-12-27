@@ -1,4 +1,6 @@
 #include <cmath>
+#include <cstdlib>
+#include <new>
 #include <string>
 #include <unity.h>
 #include "api_json.h"
@@ -6,6 +8,35 @@
 
 void setUp() {}
 void tearDown() {}
+
+//Counts the heap in use, so a test can see how much a call needs at its worst moment
+static size_t heapLive = 0;
+static size_t heapPeak = 0;
+
+void *operator new(size_t size) {
+  size_t *block = (size_t *)malloc(size + 2 * sizeof(size_t));  //two words keep the alignment
+  if (!block) {
+    throw std::bad_alloc();
+  }
+  block[0] = size;
+  heapLive += size;
+  if (heapLive > heapPeak) {
+    heapPeak = heapLive;
+  }
+  return block + 2;
+}
+
+void operator delete(void *pointer) noexcept {
+  if (pointer) {
+    size_t *block = (size_t *)pointer - 2;
+    heapLive -= block[0];
+    free(block);
+  }
+}
+
+void operator delete(void *pointer, size_t) noexcept {
+  operator delete(pointer);
+}
 
 void iso_from_log_timestamp(void) {
   TEST_ASSERT_EQUAL_STRING("2026-11-04T16:33:06", isoFromLogTimestamp("2026,11-1,04,16,33,06").c_str());
@@ -30,6 +61,21 @@ void readings_json_writes_null_for_nan_and_empty_time(void) {
   ReadingLog<200> log;
   log.append("", NAN, 1, 2);
   TEST_ASSERT_EQUAL_STRING("[[null,null,1.000,2.000]]", readingsJson(log).c_str());
+}
+
+//A failed allocation restarts the C3, so the reply must not double as it grows or be copied at the end
+void readings_json_builds_in_one_reply_of_heap(void) {
+  static ReadingLog<200> log;
+  for (int i = 0; i < 200; i++) {
+    log.append("2026,11-1,04,16,33,06", 6.2f, 1244.73f, 75.2f);
+  }
+  size_t before = heapLive;
+  heapPeak = heapLive;
+  std::string json = readingsJson(log, 2.0f);
+  size_t used = heapPeak - before;
+  TEST_ASSERT_TRUE(json.size() > 9000);
+  TEST_ASSERT_TRUE_MESSAGE(used <= json.size() + 2048,
+                           ("heap used: " + std::to_string(used) + " for " + std::to_string(json.size())).c_str());
 }
 
 void status_json_last_reading_null_when_empty(void) {
@@ -120,9 +166,18 @@ void status_json_reports_events(void) {
   s.eventsClockAhead = 2;
   s.eventsRefused = 4;
   s.eventsLastHttp = 201;
+  s.eventsRev = 7;
   TEST_ASSERT_NOT_EQUAL(std::string::npos,
                         statusJson(s).find("\"events\":{\"count\":12,\"unsynced\":3,\"dropped_unsynced\":1,"
-                                           "\"clock_ahead\":2,\"refused\":4,\"last_sync_http\":201}}"));
+                                           "\"clock_ahead\":2,\"refused\":4,\"last_sync_http\":201,\"rev\":7}}"));
+}
+
+void status_json_reports_boot(void) {
+  StatusView s;
+  TEST_ASSERT_NOT_EQUAL(std::string::npos, statusJson(s).find(",\"boot_count\":0,\"reset_reason\":\"unknown\","));
+  s.bootCount = 42;
+  s.resetReason = "panic";
+  TEST_ASSERT_NOT_EQUAL(std::string::npos, statusJson(s).find(",\"boot_count\":42,\"reset_reason\":\"panic\","));
 }
 
 void validate_settings_rules(void) {
@@ -149,6 +204,7 @@ int main() {
   RUN_TEST(readings_json_empty_log_is_empty_array);
   RUN_TEST(readings_json_writes_values_oldest_first);
   RUN_TEST(readings_json_writes_null_for_nan_and_empty_time);
+  RUN_TEST(readings_json_builds_in_one_reply_of_heap);
   RUN_TEST(status_json_last_reading_null_when_empty);
   RUN_TEST(status_json_escapes_title);
   RUN_TEST(status_json_lists_only_taken_ph_samples);
@@ -158,6 +214,7 @@ int main() {
   RUN_TEST(ec_coef_parse_rules);
   RUN_TEST(status_json_reports_ec_temp_coef);
   RUN_TEST(status_json_reports_events);
+  RUN_TEST(status_json_reports_boot);
   RUN_TEST(validate_settings_rules);
   return UNITY_END();
 }

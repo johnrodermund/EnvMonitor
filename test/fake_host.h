@@ -21,6 +21,9 @@ struct FakeHost : CycleHost {
   unsigned long firstSampleAt = 0;
   unsigned long firstSamplingAt = 0;  //first read while the watched cycle is sampling
   std::vector<unsigned long> sampleTimes;
+  unsigned long firstReadingIn = 0;  //what msUntilFirstReading() answers
+  int firstReadingAsked = 0;
+  CycleCommand commandWhileWaiting = CycleCommand::None;  //requested of the watched cycle during that call
 
   void spendTime(unsigned long duration) {
     if (clock) {
@@ -60,6 +63,13 @@ struct FakeHost : CycleHost {
     spendTime(500);
   }
   std::string timestamp() override { return "t"; }
+  unsigned long msUntilFirstReading(unsigned long) override {
+    firstReadingAsked++;
+    if (commandWhileWaiting != CycleCommand::None) {
+      watched->request(commandWhileWaiting);
+    }
+    return firstReadingIn;
+  }
   void recordReading(const Reading &reading) override { recorded.push_back(reading); }
   void saveCalibration(float ph4, float ph7) override {
     savedPh4 = ph4;

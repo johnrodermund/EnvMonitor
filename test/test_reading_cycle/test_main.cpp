@@ -41,6 +41,66 @@ void boot_takes_a_first_reading_and_records_it_complete() {
   TEST_ASSERT_EQUAL_STRING("t", host.recorded[0].timestamp.c_str());
 }
 
+//A device that keeps restarting must not power the pH probe on every boot
+void boot_soon_after_a_reading_waits_out_the_interval() {
+  FakeHost host;
+  host.firstReadingIn = 200000;
+  ReadingCycle cycle(host, 2368, 1880, interval, holdTimeout);
+  unsigned long now = 5000;
+
+  run(cycle, now, 199000);
+  TEST_ASSERT_TRUE(cycle.status() == CycleStatus::Idle);
+  TEST_ASSERT_EQUAL_INT(0, host.nextSample);  //the probe was never read
+
+  run(cycle, now, 2000 + oneMeasurement);
+  TEST_ASSERT_EQUAL_INT(1, host.recorded.size());
+  TEST_ASSERT_EQUAL_INT(1, host.firstReadingAsked);
+
+  run(cycle, now, interval - 3000 - oneMeasurement);  //the next one follows at the normal interval
+  TEST_ASSERT_EQUAL_INT(1, host.recorded.size());
+  run(cycle, now, 5000 + oneMeasurement);
+  TEST_ASSERT_EQUAL_INT(2, host.recorded.size());
+}
+
+void reading_requested_while_the_first_one_waits_runs_at_once() {
+  FakeHost host;
+  host.firstReadingIn = 200000;
+  ReadingCycle cycle(host, 2368, 1880, interval, holdTimeout);
+  unsigned long now = 0;
+  run(cycle, now, 1000);
+
+  cycle.request(CycleCommand::TakeReading);
+  run(cycle, now, oneMeasurement);
+
+  TEST_ASSERT_EQUAL_INT(1, host.recorded.size());
+}
+
+//The host may wait seconds for the clock; a command sent meanwhile must not be lost
+void command_during_the_boot_wait_is_kept() {
+  FakeHost host;
+  host.firstReadingIn = 200000;
+  host.commandWhileWaiting = CycleCommand::Hold;
+  ReadingCycle cycle(host, 2368, 1880, interval, holdTimeout);
+  host.watched = &cycle;
+  unsigned long now = 0;
+
+  run(cycle, now, 1000);
+
+  TEST_ASSERT_TRUE(cycle.status() == CycleStatus::Holding);
+  TEST_ASSERT_EQUAL_INT(0, host.recorded.size());
+}
+
+void time_until_next_reading_rules() {
+  const long long T0 = 1800000000LL;
+  TEST_ASSERT_EQUAL_UINT32(480000, msUntilNextReading(T0, T0 + 120, interval));
+  TEST_ASSERT_EQUAL_UINT32(600000, msUntilNextReading(T0, T0, interval));
+  TEST_ASSERT_EQUAL_UINT32(0, msUntilNextReading(T0, T0 + 600, interval));      //due now
+  TEST_ASSERT_EQUAL_UINT32(0, msUntilNextReading(T0, T0 + 9000000, interval));  //long ago, past 32 bits of ms
+  TEST_ASSERT_EQUAL_UINT32(0, msUntilNextReading(0, T0, interval));             //no last reading
+  TEST_ASSERT_EQUAL_UINT32(0, msUntilNextReading(T0, 5000, interval));          //clock not set
+  TEST_ASSERT_EQUAL_UINT32(0, msUntilNextReading(T0 + 60, T0, interval));       //a time ahead of the clock can't be right
+}
+
 void ph_probe_warms_up_before_sampling_and_powers_off_after() {
   FakeHost host;
   ReadingCycle cycle(host, 2368, 1880, interval, holdTimeout);
@@ -529,6 +589,10 @@ void ph4_ready_clears_on_hold_timeout_ph7_finish_and_new_ph4() {
 int main() {
   UNITY_BEGIN();
   RUN_TEST(boot_takes_a_first_reading_and_records_it_complete);
+  RUN_TEST(boot_soon_after_a_reading_waits_out_the_interval);
+  RUN_TEST(reading_requested_while_the_first_one_waits_runs_at_once);
+  RUN_TEST(command_during_the_boot_wait_is_kept);
+  RUN_TEST(time_until_next_reading_rules);
   RUN_TEST(ph_probe_warms_up_before_sampling_and_powers_off_after);
   RUN_TEST(reading_reports_ph_uncertainty_from_sample_spread);
   RUN_TEST(next_reading_waits_for_the_interval);

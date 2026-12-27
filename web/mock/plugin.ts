@@ -42,6 +42,13 @@ interface MockEvent {
 }
 const mockEvents: MockEvent[] = JSON.parse(JSON.stringify(eventsFixture.events));
 let nextSeq = 5;
+let eventEdits = 0;
+/** The status fixture with events.rev raised by every accepted event change, as on the device. */
+function withRev(status: Json): Json {
+  const s = JSON.parse(JSON.stringify(status));
+  s.events.rev += eventEdits;
+  return s;
+}
 function eventsReply() {
   const shown = mockEvents.filter((e) => !e.deleted);
   shown.sort((a, b) => (b.occurred_at > a.occurred_at ? 1 : b.occurred_at < a.occurred_at ? -1 : b.seq - a.seq));
@@ -167,8 +174,8 @@ export function mockApi(): Plugin {
         const finish = (form: URLSearchParams) => {
           if (method === 'GET') {
             if (path === '/api/status') {
-              if (scenario === 'idle') return send(200, Date.now() < busyUntil ? statusBusy : wizStatus());
-              return send(200, STATUS[scenario] ?? statusIdle);
+              if (scenario === 'idle') return send(200, withRev(Date.now() < busyUntil ? statusBusy : wizStatus()));
+              return send(200, withRev(STATUS[scenario] ?? statusIdle));
             }
             if (path === '/api/readings') return send(200, scenario === 'empty' ? readingsEmpty : readings);
             if (path === '/api/pi') {
@@ -214,6 +221,7 @@ export function mockApi(): Plugin {
             }
             if (path === '/api/events') {
               const [code, body] = eventCommand(form);
+              if (code === 200) eventEdits++;
               return send(code, body);
             }
             if (path === '/api/apiconfig') {

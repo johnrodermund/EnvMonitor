@@ -305,7 +305,11 @@ public:
     if (i < 0) {
       return;
     }
+    bool wasDirty = items[i].dirty();
     items[i].syncedGen = gen;
+    if (items[i].dirty() != wasDirty) {
+      rev++;
+    }
     if (items[i].deleted && !items[i].dirty()) {
       removeAt(i);
     }
@@ -322,6 +326,7 @@ public:
     if (items[i].dirty()) {
       return;
     }
+    rev++;
     if (items[i].deleted) {
       removeAt(i);
     } else {
@@ -360,6 +365,12 @@ public:
     return dropped;
   }
 
+  //Moves on every change that could alter listJson(), so the web app refetches the list only then. Counts
+  //from 0 at each boot: the app also watches the uptime.
+  unsigned revision() const {
+    return rev;
+  }
+
   static const char *path() {
     return "/events.txt";
   }
@@ -367,20 +378,17 @@ public:
   //"events v1 <nextSeq>", then one line per event with the note last, escaped so it holds no space or newline
   std::string saveText() const {
     std::string text = "events v1 " + std::to_string(nextSeq) + "\n";
-    text.reserve(count * 160 + 32);  //one allocation: the C3 has little heap and growth doubles it
-    char line[256];
+    //Measured first, then built in one allocation: the C3 has little heap, growth doubles the string while
+    //the old copy is still held, and a guess big enough for the longest notes would waste most of it
+    size_t length = text.size();
     for (int i = 0; i < count; i++) {
-      const TankEvent &e = items[i];
-      snprintf(line, sizeof(line), "%lu %lld %lld %lld %s %s %s %s ", e.seq, e.occurredAt, e.originAt, e.updatedAt,
-               e.kind.c_str(), e.detail.empty() ? "-" : e.detail.c_str(), e.source.c_str(), e.status.c_str());
-      text += line;
-      text += floatToken(e.ecBefore) + " " + floatToken(e.ecAfter) + " " + floatToken(e.phBefore) + " " +
-              floatToken(e.phAfter) + " " + floatToken(e.size) + " " + floatToken(e.meanSize);
-      text += e.edited ? " 1" : " 0";
-      text += e.deleted ? " 1" : " 0";
-      text += e.dirty() ? " 1" : " 0";
-      text += e.refused ? " 1" : " 0";
-      text += " =" + escapeNote(e.note) + "\n";
+      length += lineWithoutNote(items[i]).size() + escapedLength(items[i].note) + 1;
+    }
+    text.reserve(length);
+    for (int i = 0; i < count; i++) {
+      text += lineWithoutNote(items[i]);
+      text += escapeNote(items[i].note);
+      text += "\n";
     }
     return text;
   }
@@ -434,9 +442,15 @@ public:
       order[j + 1] = value;
     }
     const std::string tail = "],\"truncated\":false}";
-    std::string json = "{\"events\":[";
-    size_t estimate = 64 + (size_t)shown * 300;
+    //One allocation for the whole reply: a string that outgrows its reserve doubles while the old copy
+    //is still held, and the C3 doesn't have three replies' worth of heap.
+    size_t estimate = 64;
+    for (int k = 0; k < shown; k++) {
+      estimate += 280 + items[order[k]].note.size();
+    }
+    std::string json;
     json.reserve(estimate < maxBytes ? estimate : maxBytes);
+    json = "{\"events\":[";
     bool truncated = false;
     for (int k = 0; k < shown; k++) {
       const TankEvent &e = items[order[k]];
@@ -455,7 +469,8 @@ public:
       }
       json += item;
     }
-    return json + (truncated ? "],\"truncated\":true}" : tail);
+    json += truncated ? "],\"truncated\":true}" : tail;  //appended in place: json + tail would copy the reply
+    return json;
   }
 
 private:
@@ -464,6 +479,7 @@ private:
   int count = 0;
   unsigned long nextSeq = 1;
   unsigned dropped = 0;
+  unsigned rev = 0;
 
   int indexOf(unsigned long seq) const {
     for (int i = 0; i < count; i++) {
@@ -497,7 +513,8 @@ private:
     return detail.empty() ? "unknown" : detail;
   }
 
-  static void touch(TankEvent &e, long long now) {
+  void touch(TankEvent &e, long long now) {
+    rev++;
     if (now > e.updatedAt) {
       e.updatedAt = now;  //never backwards: the Pi keeps the newest updated_at
     }
@@ -559,6 +576,31 @@ private:
     char *end;
     value = strtof(token.c_str(), &end);
     return !token.empty() && *end == '\0';
+  }
+
+  //An event's saved line up to and including the "=" its escaped note follows
+  static std::string lineWithoutNote(const TankEvent &e) {
+    char start[256];
+    snprintf(start, sizeof(start), "%lu %lld %lld %lld %s %s %s %s ", e.seq, e.occurredAt, e.originAt, e.updatedAt,
+             e.kind.c_str(), e.detail.empty() ? "-" : e.detail.c_str(), e.source.c_str(), e.status.c_str());
+    std::string line = start;
+    line += floatToken(e.ecBefore) + " " + floatToken(e.ecAfter) + " " + floatToken(e.phBefore) + " " +
+            floatToken(e.phAfter) + " " + floatToken(e.size) + " " + floatToken(e.meanSize);
+    line += e.edited ? " 1" : " 0";
+    line += e.deleted ? " 1" : " 0";
+    line += e.dirty() ? " 1" : " 0";
+    line += e.refused ? " 1" : " 0";
+    line += " =";
+    return line;
+  }
+
+  //escapeNote(note).size() without building it
+  static size_t escapedLength(const std::string &note) {
+    size_t length = note.size();
+    for (char c : note) {
+      length += c == '\\' || c == ' ' || c == '|' || c == '\n' || c == '\r' || c == '\t';
+    }
+    return length;
   }
 
   static std::string escapeNote(const std::string &note) {

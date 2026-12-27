@@ -3,6 +3,8 @@
   "interval_min": 10,
   "uptime_s": 93784,
   "free_heap": 142336,
+  "boot_count": 12,
+  "reset_reason": "poweron",
   "count": 0,
   "last_reading": null,
   "averages": {
@@ -51,5 +53,14 @@
     "last_http": 0,
     "failures": 0,
     "delivered": 0
+  },
+  "events": {
+    "rev": 0,
+    "count": 0,
+    "unsynced": 0,
+    "dropped_unsynced": 0,
+    "clock_ahead": 0,
+    "refused": 0,
+    "last_sync_http": 0
   }
 }

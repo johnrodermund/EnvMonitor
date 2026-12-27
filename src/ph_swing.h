@@ -653,9 +653,13 @@ inline std::string swingSettingsJsonFields(const LightSchedule &l, const SwingLi
 const long long TEMP_WARN_S = 7200;   //every reading out of range for 2 h warns...
 const long long TEMP_REARM_S = 3600;  //...once, until every reading is back in range for 1 h
 
-//Warns once per excursion of water temperature outside [lo, hi] (°F). The state is in RAM only.
+//Warns once per excursion of water temperature outside [lo, hi] (°F). The caller saves armed() and restores
+//it with setArmed(), or every restart during an excursion warns again.
 class TempWatch {
  public:
+  bool armed() const { return armed_; }
+  void setArmed(bool armed) { armed_ = armed; }
+
   //intervalMin is the reading interval: a window needs 75 % of its expected readings (and at least 2)
   bool check(const long long *epochs, const float *tempF, int n, float lo, float hi, int intervalMin,
              std::string &note, long long &at) {

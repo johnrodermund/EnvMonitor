@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <string>
+#include <utility>
 #include "json_text.h"
 
 //Caches the last good reply from each Pi endpoint. No locking: the sketch guards it with a mutex.
@@ -63,17 +64,18 @@ public:
     entry.error = "reply too large";
   }
 
-  void record(PiEndpoint e, int httpCode, const std::string &body, unsigned long now) {
+  //Pass the body with std::move(): it can be 6 KB, and it is kept without copying
+  void record(PiEndpoint e, int httpCode, std::string body, unsigned long now) {
     Entry &entry = entries_[(int)e];
     if (httpCode == 200) {
-      std::string text = trim(body);
+      trim(body);
       entry.none = false;
-      if (text.size() > capFor(e)) {
+      if (body.size() > capFor(e)) {
         entry.error = "reply too large";
-      } else if (!balancedObject(text)) {
+      } else if (!balancedObject(body)) {
         entry.error = "not JSON";
       } else {
-        entry.body = text;
+        entry.body = std::move(body);
         entry.hasBody = true;
         entry.fetchedAt = now;
         entry.error.clear();
@@ -97,8 +99,19 @@ public:
   }
 
   std::string json(unsigned long now) const {
-    return "{\"stats\":" + entryJson(entries_[0], now) + ",\"report\":" + entryJson(entries_[1], now) +
-           ",\"thresholds\":" + entryJson(entries_[2], now) + "}";
+    //One allocation: the bodies can total 12 KB, and growth or a chain of + would hold several copies
+    size_t length = 64;
+    for (const Entry &entry : entries_) length += entry.body.size() + entry.error.size() + 80;
+    std::string text;
+    text.reserve(length);
+    text = "{\"stats\":";
+    appendEntry(text, entries_[0], now);
+    text += ",\"report\":";
+    appendEntry(text, entries_[1], now);
+    text += ",\"thresholds\":";
+    appendEntry(text, entries_[2], now);
+    text += "}";
+    return text;
   }
 
   bool thresholdsBody(std::string &out) const {
@@ -131,11 +144,12 @@ private:
     }
   }
 
-  static std::string trim(const std::string &s) {
+  static void trim(std::string &s) {
     size_t a = 0, b = s.size();
     while (a < b && isSpace(s[a])) a++;
     while (b > a && isSpace(s[b - 1])) b--;
-    return s.substr(a, b - a);
+    s.erase(b);
+    s.erase(0, a);
   }
 
   //One top-level object with balanced {} and [], strings closed. Not a full grammar check.
@@ -176,10 +190,19 @@ private:
     return diff < 0 ? 0 : (unsigned long)diff / 1000;
   }
 
-  static std::string entryJson(const Entry &entry, unsigned long now) {
-    std::string age = entry.hasBody ? std::to_string(ageSeconds(entry, now)) : "null";
-    std::string error = entry.error.empty() ? "null" : jsonString(entry.error);
-    std::string body = entry.hasBody ? entry.body : "null";
-    return "{\"age_s\":" + age + ",\"error\":" + error + ",\"none\":" + jsonBool(entry.none) + ",\"body\":" + body + "}";
+  static void appendEntry(std::string &text, const Entry &entry, unsigned long now) {
+    text += "{\"age_s\":";
+    text += entry.hasBody ? std::to_string(ageSeconds(entry, now)) : "null";
+    text += ",\"error\":";
+    text += entry.error.empty() ? "null" : jsonString(entry.error);
+    text += ",\"none\":";
+    text += jsonBool(entry.none);
+    text += ",\"body\":";
+    if (entry.hasBody) {
+      text += entry.body;
+    } else {
+      text += "null";
+    }
+    text += "}";
   }
 };
