@@ -224,7 +224,8 @@ SwingSample swingSamples[totalcount];
 long long swingEpochs[totalcount];
 float swingTemps[totalcount];
 const long long swingQuietS = 172800;  //no suggestion within 2 days of a buffer, nutrients or water change
-TempWatch tempWatch;  //RAM only: a reboot during a long excursion may warn once more
+TempWatch tempWatch;       //used by the sampling task only
+bool tempArmedSaved = true;  //its armed state as saved in NVS, under settingsLock, so a restart doesn't warn again
 CandidateHold candidateHold;  //keeps a step's strongest candidate until 3 later windows haven't beaten it
 
 //Runs the detection rule over the reading log after each recorded reading, and fills before/after
@@ -347,6 +348,7 @@ void detectSwings(long long now, int n) {
   long long tempAt = 0;
   bool tempWarning = tempWatch.check(swingEpochs, swingTemps, n, ranges.temp.targetLo, ranges.temp.targetHi,
                                      intervalMin, tempNote, tempAt);
+  bool tempArmed = tempWatch.armed();
 
   bool changed = false;
   xSemaphoreTake(eventsLock, portMAX_DELAY);
@@ -371,6 +373,13 @@ void detectSwings(long long now, int n) {
     eventsSavePending = true;
   }
   xSemaphoreGive(eventsLock);
+
+  xSemaphoreTake(settingsLock, portMAX_DELAY);
+  if (tempArmedSaved != tempArmed) {
+    tempArmedSaved = tempArmed;
+    hasPendingSwing = true;
+  }
+  xSemaphoreGive(settingsLock);
 
   if (stateChanged) {
     xSemaphoreTake(settingsLock, portMAX_DELAY);
@@ -805,6 +814,7 @@ bool savePendingSettings() {
   long long newLastChange = lastChangeAt;
   long long newLastSuggest = lastSuggestAt;
   std::string shiftText = saveSwing ? lightShift.saveText() : "";
+  bool newTempArmed = tempArmedSaved;
   String newTitle = pendingTitle;
   unsigned long newInterval = pendingInterval;
   DetectLimits newLimits = detectLimits;
@@ -852,6 +862,7 @@ bool savePendingSettings() {
     swingPrefs.putLong64("last_chg", newLastChange);
     swingPrefs.putLong64("last_sug", newLastSuggest);
     swingPrefs.putString("shift", shiftText.c_str());
+    swingPrefs.putBool("temp_armed", newTempArmed);
     swingPrefs.end();
   }
   return saveInterval || saveTitle || saveDetect || saveEcCoef || saveAppearance || saveSwing;
@@ -882,6 +893,8 @@ void loadSwingState() {
   lastChangeAt = swingPrefs.getLong64("last_chg", 0);
   lastSuggestAt = swingPrefs.getLong64("last_sug", 0);
   lightShift.loadText(swingPrefs.getString("shift", "").c_str());
+  tempArmedSaved = swingPrefs.getBool("temp_armed", true);
+  tempWatch.setArmed(tempArmedSaved);
   swingPrefs.end();
 }
 
