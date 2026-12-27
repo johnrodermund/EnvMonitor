@@ -434,9 +434,15 @@ public:
       order[j + 1] = value;
     }
     const std::string tail = "],\"truncated\":false}";
-    std::string json = "{\"events\":[";
-    size_t estimate = 64 + (size_t)shown * 300;
+    //One allocation for the whole reply: a string that outgrows its reserve doubles while the old copy
+    //is still held, and the C3 doesn't have three replies' worth of heap.
+    size_t estimate = 64;
+    for (int k = 0; k < shown; k++) {
+      estimate += 280 + items[order[k]].note.size();
+    }
+    std::string json;
     json.reserve(estimate < maxBytes ? estimate : maxBytes);
+    json = "{\"events\":[";
     bool truncated = false;
     for (int k = 0; k < shown; k++) {
       const TankEvent &e = items[order[k]];
@@ -455,7 +461,8 @@ public:
       }
       json += item;
     }
-    return json + (truncated ? "],\"truncated\":true}" : tail);
+    json += truncated ? "],\"truncated\":true}" : tail;  //appended in place: json + tail would copy the reply
+    return json;
   }
 
 private:

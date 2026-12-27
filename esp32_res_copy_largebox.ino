@@ -5,6 +5,7 @@
 #include <ESPAsyncWebServer.h>
 #include <LittleFS.h>
 #include <ArduinoOTA.h>
+#include <memory>
 #include <DS18B20.h>
 #include <Preferences.h>
 #include <HTTPClient.h>
@@ -937,8 +938,20 @@ String formValue(AsyncWebServerRequest *request, const char *name) {
   return request->hasParam(name, true) ? request->getParam(name, true)->value() : String();
 }
 
-void sendJson(AsyncWebServerRequest *request, int code, const std::string &json) {
-  request->send(code, "application/json", json.c_str());
+// Sends the reply from one shared buffer, a packet at a time. request->send() with text copies the body,
+// then copies what is left again for every packet; for the 32 KB events list that is more heap than the
+// C3 has, and a failed allocation restarts it. Pass large replies with std::move().
+void sendJson(AsyncWebServerRequest *request, int code, std::string json) {
+  auto body = std::make_shared<std::string>(std::move(json));
+  AsyncWebServerResponse *response = request->beginResponse(
+    "application/json", body->size(), [body](uint8_t *buffer, size_t maxLen, size_t index) -> size_t {
+      size_t left = index < body->size() ? body->size() - index : 0;
+      size_t n = left < maxLen ? left : maxLen;
+      memcpy(buffer, body->data() + index, n);
+      return n;
+    });
+  response->setCode(code);
+  request->send(response);
 }
 
 void sendError(AsyncWebServerRequest *request, int code, const std::string &message) {
@@ -1117,7 +1130,7 @@ void registerApiRoutes() {
     xSemaphoreTake(readingsLock, portMAX_DELAY);
     std::string json = readingsJson(readings, coef);
     xSemaphoreGive(readingsLock);
-    sendJson(request, 200, json);
+    sendJson(request, 200, std::move(json));
   });
 
   server.on("/api/settings", HTTP_GET, [](AsyncWebServerRequest *request) {
@@ -1222,7 +1235,7 @@ void registerApiRoutes() {
     xSemaphoreTake(eventsLock, portMAX_DELAY);
     std::string json = events.listJson();
     xSemaphoreGive(eventsLock);
-    sendJson(request, 200, json);
+    sendJson(request, 200, std::move(json));
   });
 
   //Changes RAM only and replies at once; loop() saves and syncs

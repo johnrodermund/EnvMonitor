@@ -1,4 +1,6 @@
 #include <cmath>
+#include <cstdlib>
+#include <new>
 #include <string>
 #include <unity.h>
 #include "event_log.h"
@@ -6,6 +8,35 @@
 
 void setUp() {}
 void tearDown() {}
+
+//Counts the heap in use, so a test can see how much a call needs at its worst moment
+static size_t heapLive = 0;
+static size_t heapPeak = 0;
+
+void *operator new(size_t size) {
+  size_t *block = (size_t *)malloc(size + 2 * sizeof(size_t));  //two words keep the alignment
+  if (!block) {
+    throw std::bad_alloc();
+  }
+  block[0] = size;
+  heapLive += size;
+  if (heapLive > heapPeak) {
+    heapPeak = heapLive;
+  }
+  return block + 2;
+}
+
+void operator delete(void *pointer) noexcept {
+  if (pointer) {
+    size_t *block = (size_t *)pointer - 2;
+    heapLive -= block[0];
+    free(block);
+  }
+}
+
+void operator delete(void *pointer, size_t) noexcept {
+  operator delete(pointer);
+}
 
 const long long T0 = 1800000000LL;  //2027-01-15, any NTP-synced time
 const long long NOW = T0 + 86400;
@@ -430,6 +461,21 @@ void test_list_json_stops_at_byte_budget() {
   TEST_ASSERT_TRUE(small.listJson().find("\"truncated\":false") != std::string::npos);
 }
 
+//A full log of daily pH swing records (long notes) restarted the C3: building the reply took several
+//times its size in heap. It must take about one reply's worth.
+void test_list_json_builds_in_one_reply_of_heap() {
+  static EventLog<100> log;
+  for (int i = 0; i < 100; i++) {
+    log.addManual("other", "", T0 + i * 60, std::string(400, 'n'), NOW);
+  }
+  size_t before = heapLive;
+  heapPeak = heapLive;
+  std::string json = log.listJson();
+  size_t used = heapPeak - before;
+  TEST_ASSERT_TRUE(json.find("\"truncated\":true") != std::string::npos);
+  TEST_ASSERT_TRUE_MESSAGE(used <= 32768 + 4096, ("heap used: " + std::to_string(used)).c_str());
+}
+
 //Promoted minor: seq must never restart after /events.txt is lost, or new events overwrite Pi records
 void test_raise_next_seq_from_saved_high_water_mark() {
   EventLog<10> log;
@@ -571,6 +617,7 @@ int main() {
   RUN_TEST(test_refused_tombstone_is_dropped);
   RUN_TEST(test_relabelled_detected_event_still_blocks_its_step);
   RUN_TEST(test_list_json_stops_at_byte_budget);
+  RUN_TEST(test_list_json_builds_in_one_reply_of_heap);
   RUN_TEST(test_raise_next_seq_from_saved_high_water_mark);
   RUN_TEST(test_replay_through_hold_finds_the_reference_topups);
   RUN_TEST(test_add_detected_record);
