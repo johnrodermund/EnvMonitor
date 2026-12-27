@@ -57,12 +57,20 @@ const post = async (path: string, form: Record<string, string>) => {
   await call('POST', path, form);
 };
 
+// Readings and events are the device's largest replies and its heap is small, so ask for one at a time
+let lastLarge: Promise<unknown> = Promise.resolve();
+function getLarge<T>(path: string): Promise<T> {
+  const p = lastLarge.then(() => get<T>(path));
+  lastLarge = p.catch(() => {});
+  return p;
+}
+
 export const getStatus = () => get<StatusJson>('/api/status');
-export const getReadings = () => get<Row[]>('/api/readings');
+export const getReadings = () => getLarge<Row[]>('/api/readings');
 export const getPi = () => get<PiResponse>('/api/pi');
 export const getRanges = () => get<RangesResponse>('/api/ranges');
 export const getSettings = () => get<DeviceSettings>('/api/settings');
-export const getEvents = () => get<EventsResponse>('/api/events');
+export const getEvents = () => getLarge<EventsResponse>('/api/events');
 
 /** Creates, edits, confirms, rejects or deletes an event; resolves to its seq. */
 export const postEvent = async (change: EventChange): Promise<number> => {

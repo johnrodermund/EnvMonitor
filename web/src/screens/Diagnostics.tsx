@@ -107,6 +107,16 @@ export function Diagnostics() {
           Free heap: <strong>{s.free_heap === null ? DASH : `${Math.round(s.free_heap / 1024)} KB`}</strong> · Uptime:{' '}
           <strong>{uptime(s.uptime_s)}</strong>
         </p>
+        {s.boot_count !== undefined && (
+          <p>
+            Boot count: <strong>{s.boot_count}</strong>
+          </p>
+        )}
+        {s.reset_reason !== undefined && (
+          <p>
+            Last reset: <strong>{s.reset_reason}</strong>
+          </p>
+        )}
       </section>
       <section class="panel">
         <h2>Pi cache</h2>

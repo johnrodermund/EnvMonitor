@@ -29,7 +29,11 @@ inline std::string isoFromLogTimestamp(const std::string &ts) {
 //ecTempCoef (% per deg C, 0 for raw), so a new coefficient applies to the whole history at once.
 template <int N>
 std::string readingsJson(const ReadingLog<N> &log, float ecTempCoef = 0) {
-  std::string json = "[";
+  std::string json;
+  //One allocation for the whole reply: growth doubles the string while the old copy is still held.
+  //A row is about 45 characters, 49 with four-digit EC and negative values.
+  json.reserve(log.size() * 52 + 2);
+  json = "[";
   for (int i = 0; i < log.size(); i++) {
     std::string iso = isoFromLogTimestamp(log.timestampAt(i));
     if (i > 0) json += ",";
@@ -38,7 +42,8 @@ std::string readingsJson(const ReadingLog<N> &log, float ecTempCoef = 0) {
     json += "," + jsonNumber(ecAt25(log.ec().getOrderedValue(i), log.wt().getOrderedValue(i), ecTempCoef));
     json += "," + jsonNumber(log.wt().getOrderedValue(i)) + "]";
   }
-  return json + "]";
+  json += "]";  //appended in place: json + "]" would copy the reply
+  return json;
 }
 
 //Mean and sample standard deviation of the log's EC referred to 25 C; 0 and 0 for an empty log
@@ -73,6 +78,8 @@ struct StatusView {
   int intervalMin = 0;
   unsigned long uptimeS = 0;
   unsigned long freeHeap = 0;
+  unsigned long bootCount = 0;
+  std::string resetReason = "unknown";  //why the last boot happened, see reset_reason.h
   int count = 0;
   std::string lastTime;
   float ph = 0, phPm = 0, ec = 0, wt = 0;
@@ -105,6 +112,7 @@ struct StatusView {
   int eventsClockAhead = 0;       //unsynced because their updated_at is over a day ahead
   int eventsRefused = 0;          //the Pi answered 400/422 to their current version
   int eventsLastHttp = 0;
+  unsigned eventsRev = 0;         //moves when GET /api/events would answer differently
   float ecTempCoef = 0;  //EC values are referred to 25 C when not 0
 };
 
@@ -118,6 +126,8 @@ inline std::string statusJson(const StatusView &s) {
   j += ",\"interval_min\":" + std::to_string(s.intervalMin);
   j += ",\"uptime_s\":" + std::to_string(s.uptimeS);
   j += ",\"free_heap\":" + std::to_string(s.freeHeap);
+  j += ",\"boot_count\":" + std::to_string(s.bootCount);
+  j += ",\"reset_reason\":" + jsonString(s.resetReason);
   j += ",\"ec_temp_coef\":" + jsonNumber(s.ecTempCoef);
   j += ",\"count\":" + std::to_string(s.count);
   if (s.count == 0) {
@@ -167,7 +177,8 @@ inline std::string statusJson(const StatusView &s) {
   j += ",\"dropped_unsynced\":" + std::to_string(s.eventsDropped);
   j += ",\"clock_ahead\":" + std::to_string(s.eventsClockAhead);
   j += ",\"refused\":" + std::to_string(s.eventsRefused);
-  j += ",\"last_sync_http\":" + std::to_string(s.eventsLastHttp) + "}";
+  j += ",\"last_sync_http\":" + std::to_string(s.eventsLastHttp);
+  j += ",\"rev\":" + std::to_string(s.eventsRev) + "}";
   return j + "}";
 }
 

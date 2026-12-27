@@ -1,8 +1,39 @@
 #include <cstdio>
+#include <cstdlib>
 #include <map>
+#include <new>
 #include <string>
 #include <unity.h>
 #include "reading_log.h"
+
+//Counts the heap in use, so a test can see how much a call needs at its worst moment
+static size_t heapLive = 0;
+static size_t heapPeak = 0;
+
+void *operator new(size_t size) {
+  size_t *block = (size_t *)malloc(size + 2 * sizeof(size_t));  //two words keep the alignment
+  if (!block) {
+    throw std::bad_alloc();
+  }
+  block[0] = size;
+  heapLive += size;
+  if (heapLive > heapPeak) {
+    heapPeak = heapLive;
+  }
+  return block + 2;
+}
+
+void operator delete(void *pointer) noexcept {
+  if (pointer) {
+    size_t *block = (size_t *)pointer - 2;
+    heapLive -= block[0];
+    free(block);
+  }
+}
+
+void operator delete(void *pointer, size_t) noexcept {
+  operator delete(pointer);
+}
 
 struct MemoryStore {
   std::map<std::string, std::string> files;
@@ -40,6 +71,21 @@ void save_text_is_what_save_writes() {
 
   TEST_ASSERT_EQUAL_STRING(store.files[ReadingLog<3>::path()].c_str(), log.saveText().c_str());
   TEST_ASSERT_TRUE(log.saveText().size() > 0);
+}
+
+//Saved after every reading, so growth by doubling would need twice the file's size in heap each time
+void save_text_builds_in_one_file_of_heap() {
+  static ReadingLog<200> log;
+  for (int i = 0; i < 200; i++) {
+    log.append("2026,11-1,04,16,33,06", 6.2f, 1244.73f, 75.2f);
+  }
+  size_t before = heapLive;
+  heapPeak = heapLive;
+  std::string text = log.saveText();
+  size_t used = heapPeak - before;
+  TEST_ASSERT_TRUE(text.size() > 10000);
+  TEST_ASSERT_TRUE_MESSAGE(used <= text.size() + 2048,
+                           ("heap used: " + std::to_string(used) + " for " + std::to_string(text.size())).c_str());
 }
 
 void full_log_drops_oldest_reading_from_every_series() {
@@ -150,6 +196,7 @@ int main() {
   UNITY_BEGIN();
   RUN_TEST(full_log_drops_oldest_reading_from_every_series);
   RUN_TEST(save_text_is_what_save_writes);
+  RUN_TEST(save_text_builds_in_one_file_of_heap);
   RUN_TEST(saved_log_restores_timestamps_and_statistics);
   RUN_TEST(reading_without_a_timestamp_survives_a_restart_in_position);
   RUN_TEST(save_cut_short_keeps_every_complete_reading);

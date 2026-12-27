@@ -9,6 +9,7 @@
 #include <DS18B20.h>
 #include <Preferences.h>
 #include <HTTPClient.h>
+#include <esp_system.h>
 #include "time.h"
 #include "src/reading_cycle.h"
 #include "src/api_commands.h"
@@ -19,6 +20,7 @@
 #include "src/ranges.h"
 #include "src/reading_log.h"
 #include "src/reading_queue.h"
+#include "src/reset_reason.h"
 #include "src/sensor_math.h"
 #include "src/wifi_setup.h"
 #include "src/web_assets.h"
@@ -119,6 +121,13 @@ LightShiftHistory lightShift;  //daily pH timing against the lights-on setting, 
 unsigned lightsGen = 0;        //counts light-setting changes, which clear lightShift (RAM only)
 TaskHandle_t loop2Handle = NULL;  //the sampling task, for its stack report in /diag
 bool hasPendingSwing = false;
+// Set once in setup(): how often the device has booted (NVS namespace "boot") and why it last did
+unsigned long bootCount = 0;
+const char *resetReason = "unknown";
+static_assert(ESP_RST_POWERON == 1 && ESP_RST_EXT == 2 && ESP_RST_SW == 3 && ESP_RST_PANIC == 4 && ESP_RST_INT_WDT == 5 &&
+                ESP_RST_TASK_WDT == 6 && ESP_RST_WDT == 7 && ESP_RST_DEEPSLEEP == 8 && ESP_RST_BROWNOUT == 9,
+              "resetReasonName() no longer matches esp_reset_reason_t");
+const unsigned long bootClockWait = 20000;  //ms the first reading waits for NTP before it is taken anyway
 
 //Saved API settings as handlers see them; defined up here because the .ino prototypes need it
 struct SavedApiConfig {
@@ -455,6 +464,23 @@ public:
     return getDateTime().c_str();
   }
 
+  //Runs on the sampling task, so waiting for NTP holds up neither the web server nor loop(). After a
+  //restart without power loss the clock is normally still set. A command that arrives ends the wait.
+  unsigned long msUntilFirstReading(unsigned long intervalMs) override {
+    unsigned long start = millis();
+    while (!clockIsSet(time(nullptr)) && millis() - start < bootClockWait &&
+           cycle.pendingCommand() == CycleCommand::FirstReading) {
+      delay(50);
+    }
+    char last[24] = "";
+    xSemaphoreTake(readingsLock, portMAX_DELAY);
+    if (readings.size() > 0) {
+      snprintf(last, sizeof(last), "%s", readings.timestampAt(readings.size() - 1));
+    }
+    xSemaphoreGive(readingsLock);
+    return msUntilNextReading(epochFromLog(last), time(nullptr), intervalMs);
+  }
+
   void recordReading(const Reading &reading) override {
     xSemaphoreTake(readingsLock, portMAX_DELAY);
     readings.append(reading.timestamp, reading.ph, reading.ec, reading.wt);
@@ -756,7 +782,7 @@ void fetchPiCache() {
   if (tooLarge) {
     piCache.recordTooLarge(endpoint, millis());
   } else {
-    piCache.record(endpoint, code, body, millis());
+    piCache.record(endpoint, code, std::move(body), millis());
   }
   xSemaphoreGive(piCacheLock);
 }
@@ -941,10 +967,10 @@ String formValue(AsyncWebServerRequest *request, const char *name) {
 // Sends the reply from one shared buffer, a packet at a time. request->send() with text copies the body,
 // then copies what is left again for every packet; for the 32 KB events list that is more heap than the
 // C3 has, and a failed allocation restarts it. Pass large replies with std::move().
-void sendJson(AsyncWebServerRequest *request, int code, std::string json) {
-  auto body = std::make_shared<std::string>(std::move(json));
+void sendText(AsyncWebServerRequest *request, int code, const char *contentType, std::string text) {
+  auto body = std::make_shared<std::string>(std::move(text));
   AsyncWebServerResponse *response = request->beginResponse(
-    "application/json", body->size(), [body](uint8_t *buffer, size_t maxLen, size_t index) -> size_t {
+    contentType, body->size(), [body](uint8_t *buffer, size_t maxLen, size_t index) -> size_t {
       size_t left = index < body->size() ? body->size() - index : 0;
       size_t n = left < maxLen ? left : maxLen;
       memcpy(buffer, body->data() + index, n);
@@ -952,6 +978,26 @@ void sendJson(AsyncWebServerRequest *request, int code, std::string json) {
     });
   response->setCode(code);
   request->send(response);
+}
+
+void sendJson(AsyncWebServerRequest *request, int code, std::string json) {
+  sendText(request, code, "application/json", std::move(json));
+}
+
+const size_t eventsReplyHeap = 40000;    //GET /api/events builds up to 32 KB in one piece
+const size_t readingsReplyHeap = 16000;  //GET /api/readings builds about 10 KB in one piece
+
+//Answers 503 and returns true when no free block is as big as needed: building a large reply then would
+//fail an allocation, which restarts the device.
+bool refuseLowHeap(AsyncWebServerRequest *request, size_t needed) {
+  if (ESP.getMaxAllocHeap() >= needed) {
+    return false;
+  }
+  AsyncWebServerResponse *response =
+    request->beginResponse(503, "application/json", "{\"error\":\"low on memory, try again\"}");
+  response->addHeader("Retry-After", "5");
+  request->send(response);
+  return true;
 }
 
 void sendError(AsyncWebServerRequest *request, int code, const std::string &message) {
@@ -1011,6 +1057,8 @@ std::string statusText() {
   xSemaphoreGive(settingsLock);
   s.uptimeS = (unsigned long)(esp_timer_get_time() / 1000000);
   s.freeHeap = ESP.getFreeHeap();
+  s.bootCount = bootCount;
+  s.resetReason = resetReason;
 
   xSemaphoreTake(readingsLock, portMAX_DELAY);
   s.count = readings.size();
@@ -1071,6 +1119,7 @@ std::string statusText() {
   s.eventsDropped = events.droppedUnsynced();
   s.eventsClockAhead = events.futureCount(epoch);
   s.eventsRefused = events.refusedCount();
+  s.eventsRev = events.revision();
   xSemaphoreGive(eventsLock);
   s.eventsLastHttp = eventsLastHttp;
   return statusJson(s);
@@ -1119,6 +1168,31 @@ std::string rangesText() {
          ",\"pi\":" + (hasPi ? rangesJson(pi) : std::string("null")) + "}";
 }
 
+//Raw sensor values and state for troubleshooting
+std::string diagText() {
+  String text = "calibration ph4=" + String(cycle.ph4()) + " ph7=" + String(cycle.ph7()) + "\n";
+  text += "last pH adc average=" + String(cycle.lastPhAdc()) + "\nlast pH samples:";
+  for (int i = 0; i < cycle.lastPhSampleCount(); i++) {
+    text += " " + String(cycle.lastPhSample(i), 0);
+  }
+  text += "\nlast pH warmup ms=" + String(cycle.lastWarmupMs()) + " (fixed " + String(ReadingCycle::warmupMs()) +
+          ")\nlast pH warmup window means:";
+  for (int i = 0; i < cycle.lastWarmupWindowCount(); i++) {
+    text += " " + String(cycle.lastWarmupWindowMean(i), 1);
+  }
+  text += "\nlast EC adc average=" + String(lastEcAdc) + "\n";
+  text += "now relay=" + String(digitalRead(relay)) + " sensor back-to-back:";
+  for (int i = 0; i < 10; i++) {
+    text += " " + String(analogRead(sensorPin));
+  }
+  text += " (" + String(analogReadMilliVolts(sensorPin)) + " mV)\n";
+  text += "boot count=" + String(bootCount) + " reset=" + resetReason + "\n";
+  text += memoryText();
+  text += apiStatus();
+  text += settleLog;
+  return std::string(text.c_str(), text.length());  //the String is freed here, so one copy is left to send
+}
+
 //The JSON API used by the embedded app. Bodies are form-urlencoded, replies are JSON.
 void registerApiRoutes() {
   server.on("/api/status", HTTP_GET, [](AsyncWebServerRequest *request) {
@@ -1126,6 +1200,9 @@ void registerApiRoutes() {
   });
 
   server.on("/api/readings", HTTP_GET, [](AsyncWebServerRequest *request) {
+    if (refuseLowHeap(request, readingsReplyHeap)) {
+      return;
+    }
     float coef = currentEcTempCoef();
     xSemaphoreTake(readingsLock, portMAX_DELAY);
     std::string json = readingsJson(readings, coef);
@@ -1138,7 +1215,7 @@ void registerApiRoutes() {
     std::string json = settingsJson(interval0 / 60000, title.c_str(), detectLimits, ecTempCoef, appearance,
                                     lightSchedule, swingLimits);
     xSemaphoreGive(settingsLock);
-    sendJson(request, 200, json);
+    sendJson(request, 200, std::move(json));
   });
 
   server.on("/api/settings", HTTP_POST, [](AsyncWebServerRequest *request) {
@@ -1232,6 +1309,9 @@ void registerApiRoutes() {
   });
 
   server.on("/api/events", HTTP_GET, [](AsyncWebServerRequest *request) {
+    if (refuseLowHeap(request, eventsReplyHeap)) {
+      return;
+    }
     xSemaphoreTake(eventsLock, portMAX_DELAY);
     std::string json = events.listJson();
     xSemaphoreGive(eventsLock);
@@ -1260,7 +1340,7 @@ void registerApiRoutes() {
       eventsSavePending = true;
     }
     xSemaphoreGive(eventsLock);
-    sendJson(request, result.httpCode, result.json);
+    sendJson(request, result.httpCode, std::move(result.json));
   });
 
   server.on("/api/command", HTTP_POST, [](AsyncWebServerRequest *request) {
@@ -1276,7 +1356,7 @@ void registerApiRoutes() {
     xSemaphoreTake(piCacheLock, portMAX_DELAY);
     std::string json = piCache.json(millis());
     xSemaphoreGive(piCacheLock);
-    sendJson(request, 200, json);
+    sendJson(request, 200, std::move(json));
   });
 
   server.on("/api/ranges", HTTP_GET, [](AsyncWebServerRequest *request) {
@@ -1420,6 +1500,12 @@ void setup() {
   ecTempCoef = loadEcTempCoef();
   appearance = loadAppearance();
   loadSwingState();
+  resetReason = resetReasonName(esp_reset_reason());
+  Preferences bootPrefs;
+  bootPrefs.begin("boot", false);
+  bootCount = bootPrefs.getUInt("count", 0) + 1;
+  bootPrefs.putUInt("count", bootCount);
+  bootPrefs.end();
   Serial.begin(115200);
 
   Serial.println("Starting the LittleFS Webserver..");
@@ -1478,29 +1564,10 @@ void setup() {
 
   // Raw sensor values for troubleshooting
   server.on("/diag", HTTP_GET, [](AsyncWebServerRequest *request) {
-    String text = "calibration ph4=" + String(cycle.ph4()) + " ph7=" + String(cycle.ph7()) + "\n";
-    text += "last pH adc average=" + String(cycle.lastPhAdc()) + "\nlast pH samples:";
-    for (int i = 0; i < cycle.lastPhSampleCount(); i++) {
-      text += " " + String(cycle.lastPhSample(i), 0);
-    }
-    text += "\nlast pH warmup ms=" + String(cycle.lastWarmupMs()) + " (fixed " + String(ReadingCycle::warmupMs()) +
-            ")\nlast pH warmup window means:";
-    for (int i = 0; i < cycle.lastWarmupWindowCount(); i++) {
-      text += " " + String(cycle.lastWarmupWindowMean(i), 1);
-    }
-    text += "\nlast EC adc average=" + String(lastEcAdc) + "\n";
-    text += "now relay=" + String(digitalRead(relay)) + " sensor back-to-back:";
-    for (int i = 0; i < 10; i++) {
-      text += " " + String(analogRead(sensorPin));
-    }
-    text += " (" + String(analogReadMilliVolts(sensorPin)) + " mV)\n";
     if (request->hasParam("settle")) {
       settleRequested = true;
     }
-    text += memoryText();
-    text += apiStatus();
-    text += settleLog;
-    request->send(200, "text/plain", text);
+    sendText(request, 200, "text/plain", diagText());
   });
 
   // Readings API settings, stored in NVS. GET shows the status, POST saves url, token and device.

@@ -1,5 +1,5 @@
 import { useContext, useEffect, useMemo, useRef, useState } from 'preact/hooks';
-import { getEvents, getRanges, getReadings } from '../api';
+import { getRanges, getReadings } from '../api';
 import { MetricChart } from '../components/MetricChart';
 import { markersFor } from '../logic/events';
 import { toCsv } from '../logic/csv';
@@ -7,6 +7,7 @@ import { ecUnit } from '../logic/format';
 import { BUILTIN_RANGES } from '../logic/status';
 import { rowSeconds, windowRows } from '../logic/window';
 import { StatusContext } from '../status-context';
+import { useEvents } from '../useEvents';
 import { usePoll } from '../usePoll';
 import type { Row } from '../types';
 import { AppearanceContext } from '../appearance-context';
@@ -28,9 +29,10 @@ const column = (rows: Row[], i: 1 | 2 | 3) => rows.map((r) => r[i]);
 
 export function Charts() {
   const { data: status } = useContext(StatusContext);
-  const readings = usePoll(getReadings, 600000);
+  const readings = usePoll(getReadings, 600000, true);
   const rangesPoll = usePoll(getRanges, 60000);
-  const eventsPoll = usePoll(getEvents, 60000);
+  // After the readings poll, so its request goes first (the API layer sends the two one at a time)
+  const eventsPoll = useEvents();
   const { appearance } = useContext(AppearanceContext);
   const [hours, setHours] = useState<number | null>(chartHours(appearance.chart_window));
   // The device's appearance can arrive after the page opens; follow it until the owner picks a window here

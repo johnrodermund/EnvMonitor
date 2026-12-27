@@ -1,6 +1,38 @@
+#include <cstdlib>
+#include <new>
 #include <string>
+#include <utility>
 #include <unity.h>
 #include "pi_cache.h"
+
+//Counts the heap in use, so a test can see how much a call needs at its worst moment
+static size_t heapLive = 0;
+static size_t heapPeak = 0;
+
+void *operator new(size_t size) {
+  size_t *block = (size_t *)malloc(size + 2 * sizeof(size_t));  //two words keep the alignment
+  if (!block) {
+    throw std::bad_alloc();
+  }
+  block[0] = size;
+  heapLive += size;
+  if (heapLive > heapPeak) {
+    heapPeak = heapLive;
+  }
+  return block + 2;
+}
+
+void operator delete(void *pointer) noexcept {
+  if (pointer) {
+    size_t *block = (size_t *)pointer - 2;
+    heapLive -= block[0];
+    free(block);
+  }
+}
+
+void operator delete(void *pointer, size_t) noexcept {
+  operator delete(pointer);
+}
 
 //Valid object of exactly `total` bytes: {"a":"xxx"}
 static std::string objectOfSize(size_t total) { return "{\"a\":\"" + std::string(total - 8, 'x') + "\"}"; }
@@ -177,6 +209,32 @@ void too_large_clears_none(void) {
                         cache.json(0).find("\"report\":{\"age_s\":null,\"error\":\"reply too large\",\"none\":false"));
 }
 
+//The bodies can total 12 KB, and a failed allocation restarts the C3
+void json_builds_in_one_reply_of_heap(void) {
+  PiCache cache;
+  cache.record(PiEndpoint::Stats, 200, objectOfSize(6144), 0);
+  cache.record(PiEndpoint::Report, 200, objectOfSize(4096), 0);
+  cache.record(PiEndpoint::Thresholds, 200, objectOfSize(2048), 0);
+  size_t before = heapLive;
+  heapPeak = heapLive;
+  std::string text = cache.json(0);
+  size_t used = heapPeak - before;
+  TEST_ASSERT_TRUE(text.size() > 12288);
+  TEST_ASSERT_TRUE_MESSAGE(used <= text.size() + 1024,
+                           ("heap used: " + std::to_string(used) + " for " + std::to_string(text.size())).c_str());
+}
+
+void record_keeps_a_moved_body_without_copying_it(void) {
+  PiCache cache;
+  std::string body = "  " + objectOfSize(6144) + "\n";
+  size_t before = heapLive;
+  heapPeak = heapLive;
+  cache.record(PiEndpoint::Stats, 200, std::move(body), 0);
+  size_t used = heapPeak - before;
+  TEST_ASSERT_TRUE_MESSAGE(used <= 1024, ("heap used: " + std::to_string(used)).c_str());
+  TEST_ASSERT_NOT_EQUAL(std::string::npos, cache.json(0).find("\"body\":" + objectOfSize(6144) + "}"));
+}
+
 int main() {
   UNITY_BEGIN();
   RUN_TEST(first_call_is_due_and_rounds_cycle_three_endpoints);
@@ -196,5 +254,7 @@ int main() {
   RUN_TEST(body_caps_are_public_per_endpoint);
   RUN_TEST(too_large_without_body_keeps_previous_reply);
   RUN_TEST(too_large_clears_none);
+  RUN_TEST(json_builds_in_one_reply_of_heap);
+  RUN_TEST(record_keeps_a_moved_body_without_copying_it);
   return UNITY_END();
 }

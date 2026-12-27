@@ -27,6 +27,10 @@ export interface StatusJson {
   interval_min: Num;
   uptime_s: Num;
   free_heap: Num;
+  /** Absent on older firmware, like reset_reason. */
+  boot_count?: number;
+  /** Why the device last started, such as "poweron", "software", "panic", "task_wdt" or "brownout". */
+  reset_reason?: string;
   /** % per °C; EC values are referred to 25 °C when not 0. Absent on older firmware. */
   ec_temp_coef?: Num;
   count: Num;
@@ -41,6 +45,8 @@ export interface StatusJson {
 }
 
 export interface EventsStatus {
+  /** Rises whenever GET /api/events would answer differently; 0 after a reboot. Absent on older firmware. */
+  rev?: number;
   count: Num;
   unsynced: Num;
   dropped_unsynced: Num;

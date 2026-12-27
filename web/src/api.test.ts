@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { ApiError, command, getStatus, postEvent } from './api';
+import { ApiError, command, getEvents, getReadings, getStatus, postEvent } from './api';
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -51,5 +51,30 @@ describe('api', () => {
   it('rejects a 2xx GET with a non-JSON body as bad response', async () => {
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response('<html>', { status: 200 })));
     await expect(getStatus()).rejects.toMatchObject({ status: 200, message: 'bad response' });
+  });
+
+  it('reports a 503 with Retry-After as an ordinary ApiError', async () => {
+    const f = vi.fn().mockImplementation(async () => new Response('', { status: 503, headers: { 'Retry-After': '5' } }));
+    vi.stubGlobal('fetch', f);
+    await expect(getEvents()).rejects.toMatchObject({ name: 'ApiError', status: 503, message: 'HTTP 503' });
+    await expect(getReadings()).rejects.toMatchObject({ name: 'ApiError', status: 503 });
+  });
+
+  it.each([
+    ['succeeded', () => new Response('[]', { status: 200 })],
+    ['failed', () => new Response('', { status: 503 })],
+  ])('asks for events only once a readings request has %s', async (_name, reply) => {
+    let settle!: (r: Response) => void;
+    const f = vi.fn((path: string) =>
+      path === '/api/readings' ? new Promise<Response>((r) => (settle = r)) : Promise.resolve(new Response('{"events":[]}', { status: 200 })));
+    vi.stubGlobal('fetch', f);
+    const readings = getReadings().catch(() => null);
+    const events = getEvents();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(f.mock.calls.map((c) => c[0])).toEqual(['/api/readings']);
+    settle(reply());
+    await readings;
+    await expect(events).resolves.toEqual({ events: [] });
+    expect(f).toHaveBeenCalledTimes(2);
   });
 });

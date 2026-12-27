@@ -3,6 +3,8 @@
   "interval_min": 10,
   "uptime_s": 93784,
   "free_heap": 142336,
+  "boot_count": 12,
+  "reset_reason": "poweron",
   "count": 200,
   "last_reading": {
     "time": "2026-11-06T09:40:00",
@@ -79,5 +81,14 @@
     "last_http": 201,
     "failures": 0,
     "delivered": 302
+  },
+  "events": {
+    "rev": 4,
+    "count": 4,
+    "unsynced": 1,
+    "dropped_unsynced": 0,
+    "clock_ahead": 0,
+    "refused": 0,
+    "last_sync_http": 200
   }
 }

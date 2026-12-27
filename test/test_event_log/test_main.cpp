@@ -476,6 +476,23 @@ void test_list_json_builds_in_one_reply_of_heap() {
   TEST_ASSERT_TRUE_MESSAGE(used <= 32768 + 4096, ("heap used: " + std::to_string(used)).c_str());
 }
 
+//Saving had the same problem: a full log of long notes outgrew its reserve and doubled
+void test_save_text_builds_in_one_file_of_heap() {
+  static EventLog<100> log;
+  const std::string note = "Swing 1.38 (4.96-6.34). Biggest rise 0.81 at 07:10, 10 min after lights on; biggest fall 0.62 at "
+                           "19:20, 20 min after lights off. Jitter 0.031 between readings.";
+  for (int i = 0; i < 100; i++) {
+    log.addDetected("ph_swing", "confirmed", T0 + i * 60, note, 4.96f, 6.34f, NOW);
+  }
+  size_t before = heapLive;
+  heapPeak = heapLive;
+  std::string text = log.saveText();
+  size_t used = heapPeak - before;
+  TEST_ASSERT_TRUE(text.size() > 25000);
+  TEST_ASSERT_TRUE_MESSAGE(used <= text.size() + 2048,
+                           ("heap used: " + std::to_string(used) + " for " + std::to_string(text.size())).c_str());
+}
+
 //Promoted minor: seq must never restart after /events.txt is lost, or new events overwrite Pi records
 void test_raise_next_seq_from_saved_high_water_mark() {
   EventLog<10> log;
@@ -585,6 +602,68 @@ void test_swing_records_do_not_block_topups() {
   TEST_ASSERT_EQUAL_INT(3, log.size());
 }
 
+//The web app refetches the events list only when revision() moves, so every change to the list must move it
+void test_revision_moves_on_every_visible_change() {
+  EventLog<10> log;
+  TEST_ASSERT_EQUAL_UINT32(0, log.revision());
+  unsigned last = 0;
+  #define ASSERT_MOVED() TEST_ASSERT_GREATER_THAN_UINT32(last, log.revision()); last = log.revision()
+  unsigned long manual = log.addManual("other", "", T0, "x", NOW);
+  ASSERT_MOVED();
+  log.offerDetected(topupAt(T0 + 9000, 4), NOW);  //added
+  ASSERT_MOVED();
+  log.offerDetected(topupAt(T0 + 9600, 6), NOW);  //replaced by a stronger one
+  ASSERT_MOVED();
+  log.addDetected("ph_swing", "confirmed", T0 + 50000, "", 5, 6, NOW);
+  ASSERT_MOVED();
+  log.update(manual, statusEdit("rejected"), NOW);
+  ASSERT_MOVED();
+  log.markSynced(manual, log.find(manual)->dirtyGen);
+  ASSERT_MOVED();
+  log.markRefused(2, log.find(2)->dirtyGen);
+  ASSERT_MOVED();
+  DetectSample s[14];
+  for (int i = 0; i < 14; i++) {
+    s[i].epoch = T0 - 7 * 600 + i * 600;
+    s[i].ec = 250;
+    s[i].ph = 6.5f;
+  }
+  TEST_ASSERT_TRUE(log.fillDeltas(s, 14, NOW));
+  ASSERT_MOVED();
+  log.remove(manual, NOW);
+  ASSERT_MOVED();
+  #undef ASSERT_MOVED
+}
+
+void test_revision_stays_when_nothing_visible_changes() {
+  EventLog<10> log;
+  unsigned long seq = log.addManual("other", "", T0, "x", NOW);
+  log.offerDetected(topupAt(T0 + 9000, 6), NOW);
+  unsigned staleGen = log.find(seq)->dirtyGen;
+  log.update(seq, statusEdit("confirmed"), NOW);
+  unsigned rev = log.revision();
+
+  log.listJson();
+  log.saveText();
+  log.nextDirty(NOW);
+  log.dirtyCount();
+  log.recentFix(NOW, 172800);
+  log.raiseNextSeq(50);
+  log.offerDetected(topupAt(T0 + 9600, 4), NOW);  //weaker, refused
+  log.offerDetected(Candidate(), NOW);
+  log.fillDeltas(nullptr, 0, NOW);
+  log.update(99, statusEdit("rejected"), NOW);
+  log.remove(2, NOW);  //detected events can't be deleted
+  log.markSynced(99, 1);
+  log.markSynced(seq, staleGen);  //changed while its PUT was in flight: still not backed up
+  log.markRefused(seq, staleGen);
+  TEST_ASSERT_EQUAL_UINT32(rev, log.revision());
+
+  EventLog<10> loaded;
+  loaded.loadText(log.saveText());  //boot
+  TEST_ASSERT_EQUAL_UINT32(0, loaded.revision());
+}
+
 int main() {
   UNITY_BEGIN();
   RUN_TEST(test_detected_topup_added_suggested_unknown);
@@ -618,6 +697,7 @@ int main() {
   RUN_TEST(test_relabelled_detected_event_still_blocks_its_step);
   RUN_TEST(test_list_json_stops_at_byte_budget);
   RUN_TEST(test_list_json_builds_in_one_reply_of_heap);
+  RUN_TEST(test_save_text_builds_in_one_file_of_heap);
   RUN_TEST(test_raise_next_seq_from_saved_high_water_mark);
   RUN_TEST(test_replay_through_hold_finds_the_reference_topups);
   RUN_TEST(test_add_detected_record);
@@ -625,5 +705,7 @@ int main() {
   RUN_TEST(test_new_kinds_round_trip_save_load);
   RUN_TEST(test_fill_deltas_keeps_detected_ph);
   RUN_TEST(test_swing_records_do_not_block_topups);
+  RUN_TEST(test_revision_moves_on_every_visible_change);
+  RUN_TEST(test_revision_stays_when_nothing_visible_changes);
   return UNITY_END();
 }
